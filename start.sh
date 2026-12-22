@@ -67,6 +67,7 @@ case "${1:-start}" in
   start) ;;
   *) fail "Usage: bash start.sh [start|stop|logs|url]" ;;
 esac
+if [ "$OS" = termux ]; then termux-wake-lock 2>/dev/null || true; fi
 
 # ---------------------------------------------------------------- system packages (first run only)
 
@@ -117,7 +118,8 @@ if [ "$OS" = termux ]; then
   # Rust packages (pydantic, orjson) need this to compile on Android.
   ANDROID_API_LEVEL=$(getprop ro.build.version.sdk)
   export ANDROID_API_LEVEL
-  say "Installing Python packages (the first time, a phone compiles a few of them: allow 20-40 minutes)"
+  say "Installing Python packages (the first time, a phone compiles pydantic-core and orjson: allow 20-40 minutes)"
+  echo "To watch the compiler work: swipe in from the left edge, open a new session and run: top"
 else
   python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' || fail "Python 3.12 or newer is needed (Ubuntu 24.04 or later)."
   [ -d "$DIR/.venv" ] || python3 -m venv "$DIR/.venv"
@@ -138,7 +140,7 @@ for d in deps:
         d = re.sub(r"\[.*?\]", "", d)
     print(d)
 PYEOF
-"$PY" -m pip install -q -r "$RUN/requirements.txt"
+"$PY" -m pip install --progress-bar on -r "$RUN/requirements.txt"
 touch "$RUN/installed"
 
 rand() { "$PY" -c "import secrets; print(secrets.token_hex($1))"; }
@@ -203,7 +205,6 @@ fi
 # ---------------------------------------------------------------- server
 
 say "Starting the server"
-if [ "$OS" = termux ]; then termux-wake-lock 2>/dev/null || true; fi
 stop_loop server
 start_loop server "$PY" -m uvicorn app.main:app --host 127.0.0.1 --port "$PORT" --proxy-headers --forwarded-allow-ips '*'
 for i in $(seq 1 120); do
