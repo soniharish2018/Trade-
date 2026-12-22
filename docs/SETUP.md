@@ -5,7 +5,7 @@ Hugging Face credits are only spent once the server runs.
 
 | What | Cost | Why |
 |---|---|---|
-| Cloud server with a static IP (AWS Lightsail, Mumbai) | the 2 GB plan; the static IP is free while attached | SEBI rules: API orders must come from a registered static IP |
+| Cloud server with a static IP | AWS Lightsail 2 GB (about $12 a month) or Oracle Cloud Always Free (₹0) | SEBI rules: API orders must come from a registered static IP |
 | Zerodha Kite Connect app | ₹500 a month | live prices, history and orders |
 | Hugging Face PRO | $9 a month, includes $2 of model use | lets you pay for model use beyond the free allowance |
 | Hugging Face model use | about $1–2.50 a trading day with the default models (estimate) | capped by `HF_DAILY_BUDGET_USD`, default $3 |
@@ -30,57 +30,83 @@ bash start.sh
   while the market is open. The first run compiles a few packages, which takes 20–40 minutes.
 - The free tunnel gets a new address each time it restarts. For a fixed one, create a Cloudflare tunnel for your own
   domain and run `CF_TUNNEL_TOKEN=... PUBLIC_URL=https://desk.yourdomain.com bash start.sh`.
-- Live orders still need the static-IP server below, because Zerodha refuses orders from any other address.
+- Live orders still need a static-IP server (step 1 below), because Zerodha refuses orders from any other address.
 
 ## 1. Server
 
-1. In AWS Lightsail, create an instance in **Mumbai (ap-south-1)**: Linux, Ubuntu 24.04, the 2 GB plan.
+Pick one. Both give the server a static IP, which Zerodha needs for orders.
+
+**Option A: AWS Lightsail, Mumbai (about $12 a month)**
+
+1. Create an instance in **Mumbai (ap-south-1)**: Linux, Ubuntu 24.04, the 2 GB plan.
 2. Networking → **Create static IP** and attach it to the instance.
 3. Networking → IPv4 firewall: allow **HTTPS (443)** as well as SSH and HTTP.
-4. Copy this project to the server (git or `scp`), then:
-   ```
-   cd index-desk/infra
-   ./install.sh        # installs Docker; log out and in once
-   ./install.sh        # creates .env with generated secrets and prints the static IP
-   ```
-   It sets `DOMAIN` to `<your-ip-with-dashes>.sslip.io`, which needs no domain purchase. Use your own domain instead
-   if you have one (point an A record at the static IP).
 
-Any VPS with a static IPv4 works the same way (an EC2 instance with an Elastic IP, for example).
+**Option B: Oracle Cloud Always Free (₹0)**
+
+1. Sign up at https://www.oracle.com/cloud/free/ and choose **India West (Mumbai)** as the home region. Free servers
+   can only be created in the home region, and it cannot be changed later.
+2. Compute → Instances → **Create instance**:
+   - Image: Canonical Ubuntu 24.04.
+   - Shape: Ampere **VM.Standard.A1.Flex** with 1 OCPU and 2 GB memory (the free Ampere allowance is now 2 OCPUs and
+     12 GB in total).
+   - Networking: create a new virtual cloud network with a public subnet, and assign a public IPv4 address.
+   - SSH keys: save the private key it offers.
+   If it reports no capacity, try again later.
+3. Make the IP static: the instance → Attached VNICs → the VNIC → IPv4 Addresses → ⋮ → Edit → **No public IP** →
+   Update. Then Edit again → **Reserved public IP** → create a new one → Update.
+4. Open the web ports: the instance → its subnet → the security list → **Add Ingress Rules**: source CIDR
+   `0.0.0.0/0`, IP protocol TCP, destination port range `80,443`.
+5. Oracle stops free servers it considers idle for a week. A 2 GB server running this should stay above its memory
+   threshold; upgrading the account to Pay As You Go removes the risk, and the Always Free resources stay free.
+
+Any other VPS with a static IPv4 and Ubuntu 24.04 works the same way.
 
 ## 2. Zerodha Kite Connect (₹500 a month)
 
 1. Sign in at https://developers.kite.trade with your Zerodha account and create a **Connect** app.
-2. Redirect URL: `https://<DOMAIN>/api/kite/callback` (the installer printed it). Leave the postback URL empty.
+2. Redirect URL: `https://<static-ip-with-dashes>.sslip.io/api/kite/callback`, for example
+   `https://141-148-200-10.sslip.io/api/kite/callback`. Leave the postback URL empty.
 3. In your developer profile, add the server's **static IP** (one backup IP is allowed). Without it Zerodha refuses
    every order from the server; prices still work.
-4. Put the app's API key and secret in `infra/.env` as `KITE_API_KEY` and `KITE_API_SECRET`.
+4. Keep the app's API key and secret for step 4.
 
 ## 3. Hugging Face
 
 1. Create an account at https://huggingface.co and subscribe to **PRO**.
 2. **Payment:** Hugging Face does not accept Indian-issued credit cards yet. Either use a card issued in another
    country, or create a Hugging Face organization, link it to your AWS account through the *Hugging Face Platform*
-   listing on AWS Marketplace, and set `HF_BILL_TO=<organization name>` in `.env` so model use is billed there.
+   listing on AWS Marketplace, and set `HF_BILL_TO=<organization name>` in `infra/.env` so model use is billed there.
    I could not confirm that AWS accounts registered in India can subscribe through the Marketplace, so check that
    before relying on it.
-3. Settings → Access Tokens → new fine-grained token with **Make calls to Inference Providers**. Put it in `.env`
-   as `HF_TOKEN`.
+3. Settings → Access Tokens → new fine-grained token with **Make calls to Inference Providers**. Keep it for step 4.
 
-Then start everything: `./install.sh` a third time. It prints the server address and the app token for the phone.
+## 4. Install
 
-## 4. The app
+```
+ssh ubuntu@<static-ip>                      # Oracle: ssh -i <private-key-file> ubuntu@<static-ip>
+sudo apt-get update && sudo apt-get install -y git
+git clone -b add-index-desk https://github.com/soniharish2018/Trade- index-desk
+cd index-desk/infra && ./install.sh
+```
+
+It installs Docker, opens the firewall (including Oracle's), asks for your Kite and Hugging Face keys, starts the
+database, the server and HTTPS at `https://<static-ip-with-dashes>.sslip.io`, and prints the app token. That address
+needs no domain purchase; to use your own domain, point an A record at the static IP and change `DOMAIN` in
+`infra/.env`.
+
+## 5. The app
 
 Open the `android` folder in a recent Android Studio (it uses Android Gradle Plugin 9.3 and Gradle 9.7) and press
 Run, or push the project to GitHub and download the APK that the CI workflow builds (Actions → latest run →
 `index-desk-apk`). On first start, enter the server address and app token.
 
-## 5. Every trading day
+## 6. Every trading day
 
 Open the app and tap **Log in to Zerodha**. Zerodha ends each session early the next morning, so this is needed once
 a day; the app reminds you from 08:45 if you have not.
 
-## 6. Push alerts (optional)
+## 7. Push alerts (optional)
 
 Without this, alerts appear while the app is running. To get them on a locked phone:
 
@@ -89,7 +115,7 @@ Without this, alerts appear while the app is running. To get them on a locked ph
 3. Project settings → Service accounts → **Generate new private key**. Save it as `infra/secrets/firebase.json`,
    add `FCM_CREDENTIALS_FILE=/secrets/firebase.json` to `.env`, and run `docker compose up -d` in `infra`.
 
-## 7. How to start trading
+## 8. How to start trading
 
 1. **Paper** for at least two to three weeks. Every plan that passes the checks is also traded on paper for each model,
    so Performance → model scoreboard shows which models do well on these indices.
@@ -101,6 +127,6 @@ The red button in Settings switches trading off and closes everything at once.
 ## Running the server
 
 - Logs: `docker compose logs -f app` in `infra`.
-- Update: copy the new code, then `docker compose up -d --build`. Open trades are picked up again after a restart and
+- Update: `git pull` in `index-desk`, then `./install.sh` again in `infra`. Open trades are picked up again after a restart and
   their stop-loss orders are checked.
 - Backups: a database dump every day at 16:30 IST in `infra/backups`, kept for 30 days.
