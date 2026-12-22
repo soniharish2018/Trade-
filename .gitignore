@@ -4,6 +4,11 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 infra/.env
+backend/.env
+.venv/
+.run/
+logs/
+build/
 infra/secrets/
 infra/backups/
 android/.gradle/

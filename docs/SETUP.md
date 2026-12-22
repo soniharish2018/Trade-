@@ -15,6 +15,23 @@ Hugging Face credits are only spent once the server runs.
 The model-use estimate assumes the scout reads 3 indices every 5 minutes (about 186 calls a day of ~5,000 tokens each)
 and the decider is asked 5–20 times. The app shows the real spend per model.
 
+## Paper trading on a phone or laptop
+
+`start.sh` sets everything up in Termux on Android or on Ubuntu/Debian. It gets the code, installs Python and
+PostgreSQL, asks for your Kite and Hugging Face keys once, starts the server and opens a free Cloudflare HTTPS tunnel.
+Run it again at any time to update and restart.
+
+```
+curl -fsSL https://raw.githubusercontent.com/soniharish2018/Trade-/add-index-desk/start.sh -o start.sh
+bash start.sh
+```
+
+- On a phone: install Termux from F-Droid, set its battery use to Unrestricted, and leave the Termux session open
+  while the market is open. The first run compiles a few packages, which takes 20–40 minutes.
+- The free tunnel gets a new address each time it restarts. For a fixed one, create a Cloudflare tunnel for your own
+  domain and run `CF_TUNNEL_TOKEN=... PUBLIC_URL=https://desk.yourdomain.com bash start.sh`.
+- Live orders still need the static-IP server below, because Zerodha refuses orders from any other address.
+
 ## 1. Server
 
 1. In AWS Lightsail, create an instance in **Mumbai (ap-south-1)**: Linux, Ubuntu 24.04, the 2 GB plan.

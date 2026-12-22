@@ -35,6 +35,7 @@ Every model answer, the exact facts it read, every order and every fill is store
 | `backend/` | Python service (FastAPI, PostgreSQL): Kite data and orders, news, analysis, models, trading desk, app API |
 | `android/` | The phone app (Kotlin, Jetpack Compose) |
 | `infra/` | Docker Compose with HTTPS and an installer for a small cloud server with a static IP |
+| `start.sh` | One script for Termux or Ubuntu: clone, install, run, and an HTTPS tunnel (paper trading) |
 | `tools/` | Stand-in Zerodha and Hugging Face servers and a full rehearsal script |
 | `docs/` | [Setup: what to buy, in order](docs/SETUP.md) · [How it decides and what protects you](docs/HOW-IT-WORKS.md) |
 
