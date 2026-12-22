@@ -247,7 +247,7 @@ echo
 if [ -n "$URL" ] || [ "$OS" = termux ]; then
   echo "Zerodha developer console > your app > Redirect URL, one of:"
   if [ "$OS" = termux ]; then
-    echo "  http://127.0.0.1:$PORT/api/kite/callback   (never changes; log in to Zerodha from this phone)"
+    echo "  http://localhost:$PORT/api/kite/callback   (never changes; log in to Zerodha from this phone)"
   fi
   if [ -n "$URL" ]; then echo "  $URL/api/kite/callback"; fi
 else
