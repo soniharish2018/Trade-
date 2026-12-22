@@ -18,8 +18,9 @@ and the decider is asked 5–20 times. The app shows the real spend per model.
 ## Paper trading on a phone or laptop
 
 `start.sh` sets everything up in Termux on Android or on Ubuntu/Debian. It gets the code, installs Python and
-PostgreSQL, asks for your Kite and Hugging Face keys once, starts the server and opens a free Cloudflare HTTPS tunnel.
-Run it again at any time to update and restart.
+PostgreSQL, asks for your Kite and Hugging Face keys once and opens a free Cloudflare HTTPS tunnel. It then shows the
+tunnel's Zerodha redirect URL and starts the server only after you confirm you have saved that URL in the Kite
+developer console. Run it again at any time to update and restart.
 
 ```
 curl -fsSL https://raw.githubusercontent.com/soniharish2018/Trade-/add-index-desk/start.sh -o start.sh
@@ -28,8 +29,9 @@ bash start.sh
 
 - On a phone: install Termux from F-Droid, set its battery use to Unrestricted, and leave the Termux session open
   while the market is open. The first run compiles a few packages, which takes 20–40 minutes.
-- The free tunnel gets a new address each time it restarts. For a fixed one, create a Cloudflare tunnel for your own
-  domain and run `CF_TUNNEL_TOKEN=... PUBLIC_URL=https://desk.yourdomain.com bash start.sh`.
+- The free tunnel gets a new address each time it restarts (after `stop` or a reboot). Running the script again keeps
+  an open tunnel, and asks about the redirect URL again only when the address has changed. For a fixed address, create
+  a Cloudflare tunnel for your own domain and run `CF_TUNNEL_TOKEN=... PUBLIC_URL=https://desk.yourdomain.com bash start.sh`.
 - Live orders still need a static-IP server (step 1 below), because Zerodha refuses orders from any other address.
 
 ## 1. Server

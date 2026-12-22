@@ -2,7 +2,8 @@
 # Index Desk: get the code from GitHub, install everything, run the server, and open an HTTPS tunnel to it.
 # Works in Termux on Android and on Ubuntu/Debian. Run it again at any time to update the code and restart.
 #
-#   bash start.sh          install or update, start, print the addresses
+#   bash start.sh          install or update, open the tunnel, wait until you have saved its address as the
+#                          Zerodha redirect URL, then start the server
 #   bash start.sh stop     stop the server and the tunnel
 #   bash start.sh logs     follow the logs
 #   bash start.sh url      print the current HTTPS address
@@ -42,17 +43,28 @@ start_loop() {
   nohup setsid bash -c 'echo $$ > "$0"; while true; do "$@"; echo "[$(date +%T)] stopped; restarting in 5 s"; sleep 5; done' \
     "$RUN/$name.pid" "$@" >> "$LOGS/$name.log" 2>&1 < /dev/null &
 }
+# True while the loop recorded in $RUN/<name>.pid runs. Matching its command line guards against a pid file left over
+# from before a reboot, whose number may now belong to something else.
+loop_alive() {
+  local f="$RUN/$1.pid" pid
+  pid=$(cat "$f" 2>/dev/null) || return 1
+  case "$(tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline")" in
+    *"$f"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 stop_loop() {
-  local f="$RUN/$1.pid"
-  if [ -f "$f" ]; then
-    kill -- "-$(cat "$f")" 2>/dev/null || true
-    rm -f "$f"
+  local f="$RUN/$1.pid" pid
+  if loop_alive "$1"; then
+    pid=$(cat "$f")
+    kill -- "-$pid" 2>/dev/null || true
+    # Give it up to 10 s to shut down, so a new server finds the port free.
+    for _ in $(seq 1 20); do kill -0 -- "-$pid" 2>/dev/null || break; sleep 0.5; done
   fi
+  rm -f "$f"
 }
-tunnel_url() {
-  if [ -n "${PUBLIC_URL:-}" ]; then echo "${PUBLIC_URL%/}"; return; fi
-  grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$LOGS/tunnel.log" 2>/dev/null | tail -1 || true
-}
+quick_url() { grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$LOGS/tunnel.log" 2>/dev/null | tail -1 || true; }
+tunnel_url() { if [ -n "${PUBLIC_URL:-}" ]; then echo "${PUBLIC_URL%/}"; else quick_url; fi; }
 get_env() { if [ -f "$ENVF" ]; then grep -E "^$1=" "$ENVF" | tail -1 | cut -d= -f2- || true; fi; }
 
 case "${1:-start}" in
@@ -202,6 +214,71 @@ EOF
   )
 fi
 
+# ---------------------------------------------------------------- HTTPS tunnel
+
+# Opened before the server, so its address can be saved at Zerodha first. A tunnel that is already open is kept:
+# a free trycloudflare address changes whenever the tunnel restarts, and Zerodha would then send the login elsewhere.
+URL=""
+if [ "${TUNNEL:-cloudflare}" != none ]; then
+  if [ -n "${CF_TUNNEL_TOKEN:-}" ]; then
+    [ -n "${PUBLIC_URL:-}" ] || fail "With CF_TUNNEL_TOKEN, also set PUBLIC_URL to the tunnel's address, e.g. https://desk.example.com"
+    say "Opening the HTTPS tunnel"
+    stop_loop tunnel
+    : > "$LOGS/tunnel.log"
+    export TUNNEL_TOKEN="$CF_TUNNEL_TOKEN"
+    start_loop tunnel cloudflared tunnel --no-autoupdate run
+    echo named > "$RUN/tunnel.mode"
+    URL=${PUBLIC_URL%/}
+  elif loop_alive tunnel && [ "$(cat "$RUN/tunnel.mode" 2>/dev/null)" = "quick:$PORT" ] && [ -n "$(quick_url)" ]; then
+    say "Keeping the HTTPS tunnel that is already open"
+    URL=$(quick_url)
+  else
+    say "Opening the HTTPS tunnel"
+    stop_loop tunnel
+    : > "$LOGS/tunnel.log"
+    start_loop tunnel cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:$PORT"
+    echo "quick:$PORT" > "$RUN/tunnel.mode"
+    for _ in $(seq 1 60); do
+      URL=$(quick_url)
+      [ -n "$URL" ] && break
+      sleep 1
+    done
+    [ -n "$URL" ] || { tail -n 20 "$LOGS/tunnel.log" >&2; fail "The tunnel did not come up; its log is above."; }
+  fi
+fi
+
+# ---------------------------------------------------------------- Zerodha redirect URL
+
+# Zerodha sends the browser back to this address after you log in, so the server starts only once it is saved there.
+REDIRECT=""
+if [ -n "$URL" ]; then
+  REDIRECT="$URL/api/kite/callback"
+  if [ "$(cat "$RUN/redirect" 2>/dev/null)" = "$REDIRECT" ]; then
+    say "Zerodha redirect URL unchanged: $REDIRECT"
+  elif ! { : < /dev/tty; } 2>/dev/null; then
+    say "Set this as the Redirect URL of your Kite app: $REDIRECT"
+    echo "There is no terminal to ask in, so the server starts without waiting."
+  else
+    say "Before the server starts, set the Redirect URL of your Kite app"
+    echo "developers.kite.trade > My apps > your app > Redirect URL:"
+    printf '\n  \033[1m%s\033[0m\n\n' "$REDIRECT"
+    while true; do
+      ans=""
+      read -r -p "Saved it? Type y to start the server, or q to quit: " ans < /dev/tty || ans=q
+      case "$ans" in
+        [yY] | [yY][eE][sS]) break ;;
+        [qQ])
+          stop_loop tunnel
+          stop_loop server
+          if [ "$OS" = termux ]; then termux-wake-unlock 2>/dev/null || true; fi
+          say "Stopped. Run bash $DIR/start.sh again when you are ready; the tunnel will get a new address."
+          exit 0 ;;
+      esac
+    done
+    echo "$REDIRECT" > "$RUN/redirect"
+  fi
+fi
+
 # ---------------------------------------------------------------- server
 
 say "Starting the server"
@@ -213,29 +290,6 @@ for i in $(seq 1 120); do
   sleep 1
 done
 
-# ---------------------------------------------------------------- HTTPS tunnel
-
-URL=""
-if [ "${TUNNEL:-cloudflare}" != none ]; then
-  say "Opening the HTTPS tunnel"
-  stop_loop tunnel
-  : > "$LOGS/tunnel.log"
-  if [ -n "${CF_TUNNEL_TOKEN:-}" ]; then
-    [ -n "${PUBLIC_URL:-}" ] || fail "With CF_TUNNEL_TOKEN, also set PUBLIC_URL to the tunnel's address, e.g. https://desk.example.com"
-    export TUNNEL_TOKEN="$CF_TUNNEL_TOKEN"
-    start_loop tunnel cloudflared tunnel --no-autoupdate run
-    URL=${PUBLIC_URL%/}
-  else
-    start_loop tunnel cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:$PORT"
-    for _ in $(seq 1 60); do
-      URL=$(tunnel_url)
-      [ -n "$URL" ] && break
-      sleep 1
-    done
-    [ -n "$URL" ] || { tail -n 20 "$LOGS/tunnel.log" >&2; fail "The tunnel did not come up; its log is above."; }
-  fi
-fi
-
 # ---------------------------------------------------------------- done
 
 printf '\n\033[1;32mIndex Desk is running.\033[0m\n\n'
@@ -244,19 +298,18 @@ echo "  App token        $(get_env APP_TOKEN)"
 if [ -n "$URL" ]; then echo "  Server address   $URL"; fi
 if [ "$OS" = termux ]; then echo "  or, on this phone only: http://localhost:$PORT"; fi
 echo
-if [ -n "$URL" ] || [ "$OS" = termux ]; then
-  echo "Zerodha developer console > your app > Redirect URL, one of:"
-  if [ "$OS" = termux ]; then
-    echo "  http://localhost:$PORT/api/kite/callback   (never changes; log in to Zerodha from this phone)"
-  fi
-  if [ -n "$URL" ]; then echo "  $URL/api/kite/callback"; fi
+if [ -n "$REDIRECT" ]; then
+  echo "Zerodha redirect URL: $REDIRECT"
+elif [ "$OS" = termux ]; then
+  echo "Zerodha redirect URL: http://localhost:$PORT/api/kite/callback   (log in to Zerodha from this phone)"
 else
   echo "No tunnel: only this machine can reach the server. Run without TUNNEL=none so your phone can."
 fi
 if [ -n "$URL" ] && [ -z "${CF_TUNNEL_TOKEN:-}" ]; then
   echo
-  echo "The trycloudflare address changes whenever the tunnel restarts. For one that stays the same, use your own"
-  echo "Cloudflare tunnel: CF_TUNNEL_TOKEN=... PUBLIC_URL=https://desk.yourdomain.com bash $DIR/start.sh"
+  echo "The trycloudflare address changes whenever the tunnel restarts (after stop or a reboot). Running this script"
+  echo "again keeps an open tunnel, and asks you again only if the address has changed. For an address that never"
+  echo "changes, use your own Cloudflare tunnel: CF_TUNNEL_TOKEN=... PUBLIC_URL=https://desk.yourdomain.com bash $DIR/start.sh"
 fi
 echo
 echo "Paper trading only from here: Zerodha refuses orders that don't come from your registered static IP."
