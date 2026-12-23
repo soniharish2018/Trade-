@@ -102,9 +102,9 @@ private fun DashboardBody(nav: NavController, d: Dashboard) {
     val act = rememberRunner()
     LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp)) {
         if (!d.kite.connected) item {
-            Banner("Log in to Zerodha for today's live prices and orders.", Amber, "Connect") { act { startKiteLogin(ctx, app.api) } }
+            Banner("Log in to ${d.kite.broker} for today's live prices and orders.", Amber, "Connect") { act { startKiteLogin(ctx, app.api) } }
         }
-        if (d.phase == "OPEN" && !d.feed.flowing) item { Banner("Live prices are not arriving. Check the Zerodha login and the server.", Down) }
+        if (d.phase == "OPEN" && !d.feed.flowing) item { Banner("Live prices are not arriving. Check the ${d.kite.broker} login and the server.", Down) }
         if (d.mode == "OFF") item { Banner("Trading is switched off. The AI models are not being asked.", Muted, "Settings") { nav.navigate("settings") } }
         if (d.budget.limitUsd > 0 && d.budget.spentUsd >= 0.9 * d.budget.limitUsd) item {
             Banner("AI budget for today is almost used: ${usd(d.budget.spentUsd)} of ${usd(d.budget.limitUsd)}.", Amber, "Change") { nav.navigate("settings") }

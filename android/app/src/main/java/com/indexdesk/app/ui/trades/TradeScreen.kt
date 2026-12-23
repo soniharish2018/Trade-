@@ -100,7 +100,7 @@ fun TradeScreen(nav: NavController, id: Long) {
                     }
                 }
                 if (t.orders.isNotEmpty()) item {
-                    Section("Orders ${if (t.mode == "LIVE") "at Zerodha" else "(paper)"}") {
+                    Section("Orders ${if (t.mode == "LIVE") "(live)" else "(paper)"}") {
                         t.orders.forEach { o ->
                             Column(Modifier.padding(vertical = 4.dp)) {
                                 Text(

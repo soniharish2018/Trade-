@@ -4,10 +4,10 @@
 
 | Source | What | Notes |
 |---|---|---|
-| Kite WebSocket | ticks for the three indices, India VIX, near-month futures, and option strikes near the money | full depth for best bid and offer |
-| Kite REST | option chain snapshot every minute, candles, instrument list, previous day's open interest | |
+| Broker live feed (Kite WebSocket, or Upstox's market data feed) | ticks for the three indices, India VIX, near-month futures, and option strikes near the money | best bid and offer; Upstox adds option IV and greeks |
+| Broker REST (Kite or Upstox) | option chain snapshot every minute, candles, instrument list, previous day's open interest | the broker chosen with `BROKER` |
 | News feeds | RBI, SEBI, US Fed, PIB, NSE, Economic Times, Business Standard, Mint, Moneycontrol, CNBC-TV18, CNBC, MarketWatch | Reuters and Bloomberg need paid licences |
-| Kite (overseas) | GIFT NIFTY, USD/INR, crude, natural gas, gold, silver | |
+| Kite (overseas, with Zerodha) | GIFT NIFTY, USD/INR, crude, natural gas, gold, silver | |
 | Upstox (optional, free token) | US, European and Asian indices, US yields, FII/DII figures | without it these lines are left out of the fact sheet |
 
 News items are grouped by event across sources, then the news model scores each event's effect on each index from
@@ -58,23 +58,26 @@ models to that comparison and switch scout or decider in Settings at any time.
   position is protected even if the server goes down. If the price is already through the stop, it sells at once.
 - **Sells never exceed what you hold.** Profit is booked by shrinking the stop order first; an exit converts the stop
   order itself. You can never be left short an option.
-- **No duplicate orders.** Each order is saved with a unique tag before it is sent. If Zerodha's reply is lost, the
+- **No duplicate orders.** Each order is saved with a unique tag before it is sent. If the broker's reply is lost, the
   app looks the tag up in the order book instead of sending again.
-- **Sales made in the Kite app are noticed** within about 8 seconds, and the stop-loss order shrinks to match.
+- **Sales made in the broker's own app are noticed** within about 8 seconds, and the stop-loss order shrinks to match.
 - **Exits that don't fill go to market.** A triggered stop or an exit limit order not filled within 4 seconds becomes a
-  market order with Zerodha's market protection.
+  market order with the broker's market protection.
 - **Daily loss limit** closes everything and stops trading for the day; so does the kill switch.
 - **Square-off at 15:05**. New entries only from 09:30 to 14:30, and none in the 30 minutes before a scheduled
   high-impact event such as an RBI or Fed decision.
-- **Product MIS**, so Zerodha squares off by itself if everything on our side fails.
+- **Intraday product** (MIS at Zerodha, I at Upstox), so the broker squares off by itself if everything on our side fails.
 - **Restarts are safe.** Open trades are rebuilt from the database and the order book, and stop-loss orders checked.
 - **AI spend is capped** per day (`HF_DAILY_BUDGET_USD`). When the cap or the credits run out, no new trades are
   opened; open trades keep their exchange stop-loss and exit rules.
 
-## Zerodha and SEBI rules the app follows
+## Broker and SEBI rules the app follows
 
-- Orders come from the server's registered static IP (required since 1 April 2026).
-- Market orders carry market protection, as Zerodha requires.
-- At most 5 order requests a second, under the 10 a second allowed for personal API use.
+- Orders come from the server's registered static IP (required since 1 April 2026), and leave over IPv4 so the
+  address the broker sees is the one you registered.
+- Market orders carry market protection, as both Zerodha and Upstox require.
+- At most 5 order requests a second, under the 10 a second allowed without registering an algo with the exchange.
+- Upstox orders carry the contract's instrument key and go to Upstox's order host; an exchange-registered algo name,
+  if you have one, is sent as `X-Algo-Name`.
 - Index options lot sizes and weekly expiries (NIFTY on Tuesday, SENSEX on Thursday, BANK NIFTY monthly) are read
   from the live instrument list each day, not hard-coded.

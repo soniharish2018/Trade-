@@ -70,7 +70,7 @@ fun openUrl(ctx: Context, url: String) {
         .onFailure { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
 }
 
-/** Zerodha's login page, in the browser. It returns to your server, which saves the day's session. */
+/** The broker's login page (Zerodha or Upstox), in the browser. It returns to your server, which saves the day's session. */
 suspend fun startKiteLogin(ctx: Context, api: Api) {
     openUrl(ctx, api.kiteLogin().url)
 }

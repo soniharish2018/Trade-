@@ -7,7 +7,7 @@ import kotlinx.serialization.json.JsonObject
 // Field names map to the server's snake_case JSON through the naming strategy in Api.json.
 // Every field has a default, so a missing or new field on the server never breaks the app.
 
-@Serializable data class Kite(val connected: Boolean = false, val expiresAt: String? = null, val user: String? = null, val loginNeeded: Boolean = false)
+@Serializable data class Kite(val connected: Boolean = false, val expiresAt: String? = null, val user: String? = null, val loginNeeded: Boolean = false, val broker: String = "Zerodha")
 @Serializable data class Feed(val provider: String? = null, val lastTickAt: String? = null, val flowing: Boolean = false, val phase: String? = null)
 @Serializable data class Sentiment(val score: Double? = null, val label: String = "")
 @Serializable data class Today(val mode: String = "PAPER", val trades: Int = 0, val realised: Double = 0.0, val unrealised: Double = 0.0)

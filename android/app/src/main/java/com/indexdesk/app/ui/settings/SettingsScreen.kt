@@ -126,14 +126,14 @@ private fun SettingsBody(nav: NavController, data: SettingsData, onSaved: (Setti
 
     LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
-            Section("Zerodha") {
+            Section(s.kite.broker) {
                 if (s.kite.connected) {
                     KeyValue("Status", "Connected", Up)
                     KeyValue("Session ends", whenIst(s.kite.expiresAt))
                     OutlinedButton(onClick = { act { app.api.kiteLogout(); onSaved(app.api.settings()) } }, modifier = Modifier.fillMaxWidth()) { Text("Disconnect") }
                 } else {
-                    Text("Log in once each trading day. Zerodha ends every session early the next morning.", color = Muted, style = MaterialTheme.typography.bodySmall)
-                    Button(onClick = { act { startKiteLogin(ctx, app.api) } }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Log in to Zerodha") }
+                    Text("Log in once each trading day. ${s.kite.broker} ends every session early the next morning.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    Button(onClick = { act { startKiteLogin(ctx, app.api) } }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Log in to ${s.kite.broker}") }
                 }
             }
         }
@@ -231,7 +231,7 @@ private fun SettingsBody(nav: NavController, data: SettingsData, onSaved: (Setti
         }
     }
 
-    if (askLive) LiveDialog(cfg.mode, risk.toDoubleOrNull(), daily.toDoubleOrNull(), onDismiss = { askLive = false }) {
+    if (askLive) LiveDialog(cfg.mode, risk.toDoubleOrNull(), daily.toDoubleOrNull(), s.kite.broker, onDismiss = { askLive = false }) {
         askLive = false
         act { save(tradingUpdate(true)) }
     }
@@ -244,7 +244,7 @@ private fun SettingsBody(nav: NavController, data: SettingsData, onSaved: (Setti
 }
 
 @Composable
-private fun LiveDialog(mode: String, risk: Double?, daily: Double?, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+private fun LiveDialog(mode: String, risk: Double?, daily: Double?, broker: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     var understood by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -252,7 +252,7 @@ private fun LiveDialog(mode: String, risk: Double?, daily: Double?, onDismiss: (
         text = {
             Column {
                 Text(
-                    (if (mode == "AUTO") "The app will place orders in your Zerodha account without asking you. " else "The app will place real orders in your Zerodha account each time you approve one. ") +
+                    (if (mode == "AUTO") "The app will place orders in your $broker account without asking you. " else "The app will place real orders in your $broker account each time you approve one. ") +
                         "It stops for the day after losing ${rupees(daily)}, and sizes each trade to risk at most ${rupees(risk)}. " +
                         "A fast market can jump past a stop-loss, so a single trade can lose more.",
                 )

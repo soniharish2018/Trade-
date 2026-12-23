@@ -216,7 +216,7 @@ private fun MoreScreen(nav: NavController) {
                 "global" to "Global markets and FII/DII flows",
                 "performance" to "Performance and model scoreboard",
                 "alerts" to "Alerts",
-                "settings" to "Settings, limits, models, Zerodha",
+                "settings" to "Settings, limits, models, broker login",
             ).forEach { (r, label) ->
                 item {
                     Section(onClick = { nav.navigate(r) }) {

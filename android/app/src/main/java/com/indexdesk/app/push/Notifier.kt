@@ -21,7 +21,7 @@ class Notifier(private val context: Context) {
         Triple("risk", "Loss limits and order problems", NotificationManager.IMPORTANCE_HIGH),
         Triple("trade", "Entries and stop-loss orders", NotificationManager.IMPORTANCE_DEFAULT),
         Triple("exit", "Targets, stops and exits", NotificationManager.IMPORTANCE_DEFAULT),
-        Triple("login", "Zerodha login reminders", NotificationManager.IMPORTANCE_DEFAULT),
+        Triple("login", "Broker login reminders", NotificationManager.IMPORTANCE_DEFAULT),
         Triple("news", "Major market news", NotificationManager.IMPORTANCE_DEFAULT),
         Triple("level", "Levels, breakouts and breakdowns", NotificationManager.IMPORTANCE_LOW),
         Triple("system", "Data feed, models and server", NotificationManager.IMPORTANCE_LOW),
