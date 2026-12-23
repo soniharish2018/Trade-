@@ -128,3 +128,31 @@ def test_limits():
     assert blocked(cfg, DayRecord(losses_in_a_row=2), "NIFTY") is not None
     assert blocked(cfg, DayRecord(), "NIFTY") is None
 
+
+
+async def test_orders_never_leave_over_ipv6_unless_allowed():
+    # Zerodha compares the sender's IP with the whitelist exactly. Here the only server listens on IPv6: the default
+    # order client must not reach it, and one told that the whitelist holds an IPv6 address must.
+    import asyncio
+
+    async def serve(reader, writer):
+        await reader.read(1024)
+        writer.write(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
+        await writer.drain()
+        writer.close()
+
+    try:
+        server = await asyncio.start_server(serve, "::1", 0)
+    except OSError:
+        pytest.skip("no IPv6 loopback here")
+    url = f"http://[::1]:{server.sockets[0].getsockname()[1]}"
+    v4_only, any_ip = KiteBroker("key", token, url), KiteBroker("key", token, url, ipv4_only=False)
+    try:
+        assert (await any_ip.http.get("/")).status_code == 200
+        with pytest.raises(httpx.ConnectError):
+            await v4_only.http.get("/")
+    finally:
+        await v4_only.close()
+        await any_ip.close()
+        server.close()
+        await server.wait_closed()

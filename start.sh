@@ -312,5 +312,12 @@ if [ -n "$URL" ] && [ -z "${CF_TUNNEL_TOKEN:-}" ]; then
   echo "changes, use your own Cloudflare tunnel: CF_TUNNEL_TOKEN=... PUBLIC_URL=https://desk.yourdomain.com bash $DIR/start.sh"
 fi
 echo
-echo "Paper trading only from here: Zerodha refuses orders that don't come from your registered static IP."
+# Orders go out over IPv4 (see KITE_ORDERS_IPV4), so this is the address Zerodha will see.
+PUBLIC_IP=$(curl -4 -fsS --max-time 5 https://checkip.amazonaws.com 2>/dev/null | tr -d '[:space:]' || true)
+echo "Zerodha takes orders only from a static IP saved under developers.kite.trade > Profile > IP Whitelist."
+if [ -n "$PUBLIC_IP" ]; then
+  echo "Orders from here leave from $PUBLIC_IP. Unless that is your ISP's static IP and it is whitelisted, keep the app on Paper."
+else
+  echo "Unless this connection has a static IP from your ISP and it is whitelisted, keep the app on Paper."
+fi
 echo "Stop: bash $DIR/start.sh stop    Logs: bash $DIR/start.sh logs    Address: bash $DIR/start.sh url"

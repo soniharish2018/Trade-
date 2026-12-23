@@ -59,7 +59,7 @@ class Engine:
         self._spent: tuple[float, float] = (0.0, 0.0)
         self.hf = HuggingFace(s.hf_token.get_secret_value(), s.hf_base_url, budget_usd=s.hf_daily_budget_usd,
                               spent_today=self.spent_today, record=self._record_call, bill_to=s.hf_bill_to)
-        self.live = KiteBroker(s.kite_api_key, self.session.token, s.kite_base_url)
+        self.live = KiteBroker(s.kite_api_key, self.session.token, s.kite_base_url, ipv4_only=s.kite_orders_ipv4)
         quote = self.hub.ticks.get
         self.desk = Desk(pool, bus, self.hub.clock, self.alerts, quote, self._spot, self.live, self._close5)
         self.shadows = ShadowBook(pool, quote, self._spot, self._close5)

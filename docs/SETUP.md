@@ -15,7 +15,7 @@ Hugging Face credits are only spent once the server runs.
 The model-use estimate assumes the scout reads 3 indices every 5 minutes (about 186 calls a day of ~5,000 tokens each)
 and the decider is asked 5–20 times. The app shows the real spend per model.
 
-## Paper trading on a phone or laptop
+## Running on a phone or laptop
 
 `start.sh` sets everything up in Termux on Android or on Ubuntu/Debian. It gets the code, installs Python and
 PostgreSQL, asks for your Kite and Hugging Face keys once and opens a free Cloudflare HTTPS tunnel. It then shows the
@@ -32,7 +32,13 @@ bash start.sh
 - The free tunnel gets a new address each time it restarts (after `stop` or a reboot). Running the script again keeps
   an open tunnel, and asks about the redirect URL again only when the address has changed. For a fixed address, create
   a Cloudflare tunnel for your own domain and run `CF_TUNNEL_TOKEN=... PUBLIC_URL=https://desk.yourdomain.com bash start.sh`.
-- Live orders still need a static-IP server (step 1 below), because Zerodha refuses orders from any other address.
+- Live orders need a static IP, because Zerodha refuses orders from any address you haven't whitelisted. Either use a
+  server (step 1 below) or, if your home internet has a static IP from your ISP, whitelist that IP and run the server
+  on a device that stays on your home Wi-Fi (a spare phone or laptop, with Android's switch to mobile data turned off).
+  Check the IP first: the router's WAN address must match what `curl -4 checkip.amazonaws.com` prints, and must not
+  start with 100.64 to 100.127, 10., 172.16 to 172.31 or 192.168. No port forwarding is needed: Zerodha checks the
+  address orders come from, and the tunnel still carries the app and the login. Orders go out over IPv4; if the IP you
+  whitelisted is IPv6, add `KITE_ORDERS_IPV4=false` to backend/.env.
 
 ## 1. Server
 

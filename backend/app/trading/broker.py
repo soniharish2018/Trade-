@@ -101,9 +101,12 @@ class KiteBroker:
     mode = "LIVE"
     product = "MIS"  # intraday: Zerodha squares it off itself if everything on our side fails
 
-    def __init__(self, api_key: str, token: Callable[[], Awaitable[str | None]], base_url: str):
+    def __init__(self, api_key: str, token: Callable[[], Awaitable[str | None]], base_url: str, ipv4_only: bool = True):
         self.api_key, self._token = api_key, token
-        self.http = httpx.AsyncClient(base_url=base_url, timeout=httpx.Timeout(8.0, connect=5.0))
+        # Zerodha matches the sender's IP with the whitelist exactly. A machine that also has IPv6 (home Wi-Fi, many
+        # cloud servers) may send from a changing IPv6 address instead, so orders leave over IPv4 unless told otherwise.
+        transport = httpx.AsyncHTTPTransport(local_address="0.0.0.0") if ipv4_only else None
+        self.http = httpx.AsyncClient(base_url=base_url, timeout=httpx.Timeout(8.0, connect=5.0), transport=transport)
         self.limit = RateLimiter((5, 1.0), (180, 60.0))
 
     async def close(self) -> None:

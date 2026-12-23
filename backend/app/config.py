@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     kite_base_url: str = "https://api.kite.trade"
     kite_ws_url: str = "wss://ws.kite.trade"
     kite_login_url: str = "https://kite.zerodha.com/connect/login"
+    kite_orders_ipv4: bool = True  # send orders over IPv4 only; set false if the IP you whitelisted is an IPv6 address
 
     # Hugging Face Inference Providers
     hf_token: SecretStr
