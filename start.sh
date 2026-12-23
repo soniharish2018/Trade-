@@ -2,14 +2,17 @@
 # Index Desk: get the code from GitHub, install everything, run the server, and open an HTTPS tunnel to it.
 # Works in Termux on Android and on Ubuntu/Debian. Run it again at any time to update the code and restart.
 #
-#   bash start.sh          install or update, open the tunnel, wait until you have saved its address as the
-#                          Zerodha redirect URL, then start the server
+#   bash start.sh          install or update, ask which broker to use (Zerodha or Upstox), open the tunnel, wait
+#                          until you have saved its address as the broker's redirect URL, then start the server
 #   bash start.sh stop     stop the server and the tunnel
 #   bash start.sh logs     follow the logs
 #   bash start.sh url      print the current HTTPS address
 #
 # Settings, as environment variables (all optional):
-#   KITE_API_KEY, KITE_API_SECRET, HF_TOKEN   asked for on the first run when not set
+#   BROKER=zerodha|upstox                     skip the broker question
+#   KITE_API_KEY, KITE_API_SECRET             Zerodha; asked for when Zerodha is chosen and they are not saved yet
+#   UPSTOX_API_KEY, UPSTOX_API_SECRET         Upstox; asked for when Upstox is chosen and they are not saved yet
+#   HF_TOKEN                                  asked for on the first run when not set
 #   CF_TUNNEL_TOKEN and PUBLIC_URL            your own Cloudflare tunnel, for an address that never changes
 #   TUNNEL=none                               no tunnel; an app on the same phone can use http://localhost:8000
 #   DIR (default ~/index-desk), BRANCH, PORT (default 8000), UPGRADE=1 to reinstall system packages
@@ -66,6 +69,25 @@ stop_loop() {
 quick_url() { grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$LOGS/tunnel.log" 2>/dev/null | tail -1 || true; }
 tunnel_url() { if [ -n "${PUBLIC_URL:-}" ]; then echo "${PUBLIC_URL%/}"; else quick_url; fi; }
 get_env() { if [ -f "$ENVF" ]; then grep -E "^$1=" "$ENVF" | tail -1 | cut -d= -f2- || true; fi; }
+# Replace or add one setting in .env, keeping its permissions.
+set_env() {
+  local tmp
+  tmp=$(mktemp)
+  { grep -vE "^$1=" "$ENVF" 2>/dev/null || true; printf '%s=%s\n' "$1" "$2"; } > "$tmp"
+  cat "$tmp" > "$ENVF"
+  rm -f "$tmp"
+}
+has_tty() { { : < /dev/tty; } 2>/dev/null; }
+# ask VAR "prompt" [secret]: uses $VAR when it is already set, otherwise asks until something is typed.
+ask() {
+  local var=$1 prompt=$2 secret=${3:-} val=${!1:-}
+  while [ -z "$val" ]; do
+    has_tty || fail "$var is not set and there is no terminal to ask in. Set it and run again."
+    if [ -n "$secret" ]; then read -r -s -p "$prompt: " val < /dev/tty; echo > /dev/tty
+    else read -r -p "$prompt: " val < /dev/tty; fi
+  done
+  printf -v "$var" '%s' "$val"
+}
 
 case "${1:-start}" in
   stop)
@@ -185,20 +207,10 @@ else
   [ "$(pgsql "SELECT 1 FROM pg_database WHERE datname='indexdesk'")" = 1 ] || pgsql "CREATE DATABASE indexdesk OWNER indexdesk" > /dev/null
 fi
 
-# ---------------------------------------------------------------- settings (first run only)
+# ---------------------------------------------------------------- settings
 
 if [ ! -f "$ENVF" ]; then
   say "Your keys (saved only in $ENVF on this device)"
-  ask() {
-    local var=$1 prompt=$2 secret=${3:-} val=${!1:-}
-    while [ -z "$val" ]; do
-      if [ -n "$secret" ]; then read -r -s -p "$prompt: " val < /dev/tty; echo > /dev/tty
-      else read -r -p "$prompt: " val < /dev/tty; fi
-    done
-    printf -v "$var" '%s' "$val"
-  }
-  ask KITE_API_KEY "Zerodha Kite API key"
-  ask KITE_API_SECRET "Zerodha Kite API secret" secret
   ask HF_TOKEN "Hugging Face token (hf_...)" secret
   (
     umask 077
@@ -206,18 +218,42 @@ if [ ! -f "$ENVF" ]; then
 APP_TOKEN=$(rand 24)
 SECRET_KEY=$(rand 32)
 DATABASE_URL=$DB_URL
-KITE_API_KEY=$KITE_API_KEY
-KITE_API_SECRET=$KITE_API_SECRET
 HF_TOKEN=$HF_TOKEN
 HF_DAILY_BUDGET_USD=3
 EOF
   )
+  # Settings files made before the broker question existed are Zerodha ones.
+elif [ -z "$(get_env BROKER)" ] && [ -n "$(get_env KITE_API_KEY)" ]; then
+  set_env BROKER zerodha
 fi
+
+# The broker logs in, streams prices and takes the orders. Asked every time; Enter keeps the last choice.
+CURRENT=$(get_env BROKER)
+CURRENT=${CURRENT:-zerodha}
+CHOICE=$(printf '%s' "${BROKER:-}" | tr '[:upper:]' '[:lower:]')
+if [ -z "$CHOICE" ] && has_tty; then
+  say "Which broker should the server use?"
+  echo "  1) Zerodha  (Kite Connect, Rs 500 a month)"
+  echo "  2) Upstox   (Upstox API, free)"
+  read -r -p "Type 1 or 2 (Enter keeps ${CURRENT^}): " ans < /dev/tty || ans=""
+  case "$ans" in
+    1 | [zZ]*) CHOICE=zerodha ;;
+    2 | [uU]*) CHOICE=upstox ;;
+    *) CHOICE=$CURRENT ;;
+  esac
+fi
+CHOICE=${CHOICE:-$CURRENT}
+case "$CHOICE" in
+  zerodha) BROKER_NAME=Zerodha; CALLBACK=/api/kite/callback; KEY_VAR=KITE_API_KEY; SECRET_VAR=KITE_API_SECRET ;;
+  upstox) BROKER_NAME=Upstox; CALLBACK=/api/upstox/callback; KEY_VAR=UPSTOX_API_KEY; SECRET_VAR=UPSTOX_API_SECRET ;;
+  *) fail "BROKER must be zerodha or upstox, not '$CHOICE'." ;;
+esac
+[ "$(get_env BROKER)" = "$CHOICE" ] || set_env BROKER "$CHOICE"
 
 # ---------------------------------------------------------------- HTTPS tunnel
 
-# Opened before the server, so its address can be saved at Zerodha first. A tunnel that is already open is kept:
-# a free trycloudflare address changes whenever the tunnel restarts, and Zerodha would then send the login elsewhere.
+# Opened before the server, so its address can be saved at the broker first. A tunnel that is already open is kept:
+# a free trycloudflare address changes whenever the tunnel restarts, and the broker would then send the login elsewhere.
 URL=""
 if [ "${TUNNEL:-cloudflare}" != none ]; then
   if [ -n "${CF_TUNNEL_TOKEN:-}" ]; then
@@ -247,20 +283,43 @@ if [ "${TUNNEL:-cloudflare}" != none ]; then
   fi
 fi
 
-# ---------------------------------------------------------------- Zerodha redirect URL
+# ---------------------------------------------------------------- broker keys and redirect URL
 
-# Zerodha sends the browser back to this address after you log in, so the server starts only once it is saved there.
-REDIRECT=""
+# The server's address as the broker sees it. Upstox is told this address at every login, so it must match the app.
+BASE=${URL:-http://localhost:$PORT}
+REDIRECT="$BASE$CALLBACK"
+if [ "$CHOICE" = upstox ]; then APPS="account.upstox.com/developer/apps"; else APPS="developers.kite.trade > My apps"; fi
+
+if [ -z "$(get_env "$KEY_VAR")" ] || [ -z "$(get_env "$SECRET_VAR")" ]; then
+  say "$BROKER_NAME needs an API app. What to do:"
+  if [ "$CHOICE" = upstox ]; then
+    echo "  1. Sign in at https://account.upstox.com/developer/apps and create a new app (free)."
+    echo "  2. Redirect URL: $REDIRECT"
+    echo "  3. Static IP: only needed for live orders; prices and paper trading work from any connection."
+    echo "  4. Copy the app's API key and API secret, and paste them below."
+  else
+    echo "  1. Sign in at https://developers.kite.trade and create a Connect app (Rs 500 a month, includes live prices)."
+    echo "  2. Redirect URL: $REDIRECT"
+    echo "  3. Static IP: only needed for live orders, under Profile > IP Whitelist."
+    echo "  4. Copy the app's API key and API secret, and paste them below."
+  fi
+  ask "$KEY_VAR" "$BROKER_NAME API key"
+  ask "$SECRET_VAR" "$BROKER_NAME API secret" secret
+  set_env "$KEY_VAR" "${!KEY_VAR}"
+  set_env "$SECRET_VAR" "${!SECRET_VAR}"
+  rm -f "$RUN/redirect"  # the new app has to be told the address
+fi
+
+# The broker sends the browser back to this address after you log in, so the server starts only once it is saved there.
 if [ -n "$URL" ]; then
-  REDIRECT="$URL/api/kite/callback"
-  if [ "$(cat "$RUN/redirect" 2>/dev/null)" = "$REDIRECT" ]; then
-    say "Zerodha redirect URL unchanged: $REDIRECT"
-  elif ! { : < /dev/tty; } 2>/dev/null; then
-    say "Set this as the Redirect URL of your Kite app: $REDIRECT"
+  if [ "$(cat "$RUN/redirect" 2>/dev/null)" = "$CHOICE $REDIRECT" ]; then
+    say "$BROKER_NAME redirect URL unchanged: $REDIRECT"
+  elif ! has_tty; then
+    say "Set this as the Redirect URL of your $BROKER_NAME app: $REDIRECT"
     echo "There is no terminal to ask in, so the server starts without waiting."
   else
-    say "Before the server starts, set the Redirect URL of your Kite app"
-    echo "developers.kite.trade > My apps > your app > Redirect URL:"
+    say "Before the server starts, set the Redirect URL of your $BROKER_NAME app"
+    echo "$APPS > your app > Redirect URL:"
     printf '\n  \033[1m%s\033[0m\n\n' "$REDIRECT"
     while true; do
       ans=""
@@ -275,14 +334,15 @@ if [ -n "$URL" ]; then
           exit 0 ;;
       esac
     done
-    echo "$REDIRECT" > "$RUN/redirect"
+    echo "$CHOICE $REDIRECT" > "$RUN/redirect"
   fi
 fi
 
 # ---------------------------------------------------------------- server
 
-say "Starting the server"
+say "Starting the server ($BROKER_NAME)"
 stop_loop server
+export PUBLIC_BASE_URL="$BASE"
 start_loop server "$PY" -m uvicorn app.main:app --host 127.0.0.1 --port "$PORT" --proxy-headers --forwarded-allow-ips '*'
 for i in $(seq 1 120); do
   curl -fsS "http://127.0.0.1:$PORT/healthz" > /dev/null 2>&1 && break
@@ -298,12 +358,10 @@ echo "  App token        $(get_env APP_TOKEN)"
 if [ -n "$URL" ]; then echo "  Server address   $URL"; fi
 if [ "$OS" = termux ]; then echo "  or, on this phone only: http://localhost:$PORT"; fi
 echo
-if [ -n "$REDIRECT" ]; then
-  echo "Zerodha redirect URL: $REDIRECT"
-elif [ "$OS" = termux ]; then
-  echo "Zerodha redirect URL: http://localhost:$PORT/api/kite/callback   (log in to Zerodha from this phone)"
-else
-  echo "No tunnel: only this machine can reach the server. Run without TUNNEL=none so your phone can."
+echo "Broker: $BROKER_NAME    Redirect URL: $REDIRECT"
+if [ -z "$URL" ]; then
+  if [ "$OS" = termux ]; then echo "(No tunnel: log in to $BROKER_NAME from this phone.)"
+  else echo "No tunnel: only this machine can reach the server. Run without TUNNEL=none so your phone can."; fi
 fi
 if [ -n "$URL" ] && [ -z "${CF_TUNNEL_TOKEN:-}" ]; then
   echo
@@ -312,9 +370,13 @@ if [ -n "$URL" ] && [ -z "${CF_TUNNEL_TOKEN:-}" ]; then
   echo "changes, use your own Cloudflare tunnel: CF_TUNNEL_TOKEN=... PUBLIC_URL=https://desk.yourdomain.com bash $DIR/start.sh"
 fi
 echo
-# Orders go out over IPv4 (see KITE_ORDERS_IPV4), so this is the address Zerodha will see.
+# Orders go out over IPv4 (see ORDERS_IPV4), so this is the address the broker will see.
 PUBLIC_IP=$(curl -4 -fsS --max-time 5 https://checkip.amazonaws.com 2>/dev/null | tr -d '[:space:]' || true)
-echo "Zerodha takes orders only from a static IP saved under developers.kite.trade > Profile > IP Whitelist."
+if [ "$CHOICE" = upstox ]; then
+  echo "Upstox takes orders only from a static IP saved in your app at account.upstox.com/developer/apps."
+else
+  echo "Zerodha takes orders only from a static IP saved under developers.kite.trade > Profile > IP Whitelist."
+fi
 if [ -n "$PUBLIC_IP" ]; then
   echo "Orders from here leave from $PUBLIC_IP. Unless that is your ISP's static IP and it is whitelisted, keep the app on Paper."
 else

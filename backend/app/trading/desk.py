@@ -6,7 +6,7 @@ Rules this file keeps, whatever happens:
 - While a position is open, a stop-loss order rests at the exchange for every unit held.
 - Working sell orders never add up to more than the units held, so the app cannot leave you short an option.
 - Profit is booked by shrinking the stop order first and then selling, and an exit converts the stop order itself.
-- Zerodha's own position is checked every few seconds; a sale made outside the app is taken into account.
+- The broker's own position is checked every few seconds; a sale made outside the app is taken into account.
 """
 
 from __future__ import annotations
@@ -95,6 +95,7 @@ class Desk:
         self.closes5 = closes5  # index code -> last finished 5-minute close
         self.paper = PaperBroker(quote)
         self.live = live
+        self.broker_name = "Zerodha"  # set by the engine: Zerodha or Upstox
         self.cfg = TradingConfig()
         self.trades: dict[int, Trade] = {}
         self.wake = asyncio.Event()
@@ -153,7 +154,7 @@ class Desk:
     async def _place(self, t: Trade, o: Order) -> bool:
         b = self.broker(t)
         exchange, symbol = t.exchange, t.symbol
-        req = NewOrder(exchange, symbol, t.key, o.side, o.qty, o.order_type, o.tag, o.price, o.trigger)
+        req = NewOrder(exchange, symbol, t.key, o.side, o.qty, o.order_type, o.tag, o.price, o.trigger, t.row.get("contract_key") or "")
         o.sent_at = o.changed_at = utcnow()
         try:
             o.broker_id = await b.place(req)
@@ -162,9 +163,11 @@ class Desk:
             o.status, o.message = "REJECTED", str(e)
             await self._save_order(o)
             await self._event(t, "ORDER_REJECTED", f"{o.purpose} {o.side} {o.qty}: {e}")
-            hint = {"ip": " The server's IP address must be registered in the Kite developer console.",
-                    "auth": " Log in to Zerodha again from the app.", "margin": " Not enough funds in the Zerodha account."}.get(e.kind, "")
-            await self.alerts.send("RISK", f"Zerodha refused the {o.purpose.lower()} order", f"{t.symbol}: {e}.{hint}", index=t.index_code,
+            name = self.broker_name
+            where = "the Kite developer console" if name == "Zerodha" else "your Upstox app's static IP settings"
+            hint = {"ip": f" The server's IP address must be registered in {where}.",
+                    "auth": f" Log in to {name} again from the app.", "margin": f" Not enough funds in the {name} account."}.get(e.kind, "")
+            await self.alerts.send("RISK", f"{name} refused the {o.purpose.lower()} order", f"{t.symbol}: {e}.{hint}", index=t.index_code,
                                    data={"trade_id": t.id}, dedupe=f"reject:{o.tag}")
             return False
         except OrderUnknown as e:
@@ -528,7 +531,7 @@ class Desk:
         await self._event(t, "FILLED", f"Bought {t.filled_qty} at {t.entry_price:.2f}")
         await self._ensure_stop(t)
         await self.alerts.send("TRADE", f"{t.index_code}: bought {t.symbol}", f"{t.filled_qty} units at ₹{t.entry_price:.2f}. Stop-loss ₹{t.stop_now:.2f} "
-                               f"placed{' at Zerodha' if t.mode == 'LIVE' else ' (paper)'}; targets ₹{t.target1:.2f} / ₹{t.target2:.2f}.",
+                               f"placed{f' at {self.broker_name}' if t.mode == 'LIVE' else ' (paper)'}; targets ₹{t.target1:.2f} / ₹{t.target2:.2f}.",
                                index=t.index_code, data={"trade_id": t.id}, dedupe=f"filled:{t.id}")
 
     # ---------- open ----------
@@ -645,14 +648,14 @@ class Desk:
         return False
 
     async def _check_position(self, t: Trade, now: datetime) -> None:
-        """Compare with Zerodha. A sale made in the Kite app counts as an exit, and our stop shrinks to match."""
+        """Compare with the broker. A sale made in the broker's own app counts as an exit, and our stop shrinks to match."""
         if t.mode != "LIVE" or self.live is None:
             return
         if t.checked_position_at and now - t.checked_position_at < timedelta(seconds=8):
             return
         t.checked_position_at = now
         try:
-            net = await self.live.net_qty(t.exchange, t.symbol)
+            net = await self.live.net_qty(t.exchange, t.symbol, t.row.get("contract_key") or "")
         except (OrderRejected, OrderUnknown):
             return
         if net is None or net >= t.open_qty:
@@ -661,14 +664,14 @@ class Desk:
         if net >= t.open_qty:
             return
         own = {o.broker_id for o in t.orders if o.broker_id}
-        outside = await self.live.sold_elsewhere(t.exchange, t.symbol, own)
+        outside = await self.live.sold_elsewhere(t.exchange, t.symbol, own, t.row.get("contract_key") or "")
         qty = t.open_qty - max(net, 0)
         px = outside[1] if outside else (self.quote(t.key).bid if self.quote(t.key) else 0.0) or 0.0
         t.row["_outside_qty"] = int(t.row.get("_outside_qty", 0)) + qty
         t.row["_outside_value"] = float(t.row.get("_outside_value", 0.0)) + qty * px
         await self._account(t)
         await self._event(t, "SOLD_OUTSIDE_APP", f"{qty} units were sold outside the app")
-        await self.alerts.send("RISK", f"{t.index_code}: position changed in Kite", f"{qty} units of {t.symbol} were sold outside the app. "
+        await self.alerts.send("RISK", f"{t.index_code}: position changed in {self.broker_name}", f"{qty} units of {t.symbol} were sold outside the app. "
                                "The stop-loss has been reduced to match.", index=t.index_code, data={"trade_id": t.id}, dedupe=f"outside:{t.id}:{t.open_qty}")
         if t.open_qty <= 0:
             for o in t.working_sells():

@@ -1,4 +1,5 @@
-"""Rehearsal: the real backend against stand-in Zerodha and Hugging Face servers. Exits non-zero on any failure."""
+"""Rehearsal: the real backend against a stand-in broker (Zerodha or Upstox, from BROKER) and a stand-in Hugging Face.
+Exits non-zero on any failure."""
 
 import asyncio
 import json
@@ -11,7 +12,9 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import websockets
 
-B, K = "http://127.0.0.1:8000", "http://127.0.0.1:9001"
+BROKER = os.environ.get("BROKER", "zerodha")
+NAME = "Upstox" if BROKER == "upstox" else "Zerodha"
+B, K = "http://127.0.0.1:8000", os.environ.get("FAKE_URL", "http://127.0.0.1:9003" if BROKER == "upstox" else "http://127.0.0.1:9001")
 H = {"Authorization": f"Bearer {os.environ['APP_TOKEN']}"}
 results: list[tuple[str, bool, str]] = []
 
@@ -48,18 +51,25 @@ async def main():
         import subprocess
 
         subprocess.run(["su", "postgres", "-c", "psql -q indexdesk_e2e -c \"UPDATE news_sources SET enabled=false; INSERT INTO news_sources "
-                        "(id, name, url, reliability, naive_tz) VALUES ('wire', 'Stand-in wire', 'http://127.0.0.1:9001/rss', 0.8, 'Asia/Kolkata')\""], check=True)
+                        f"(id, name, url, reliability, naive_tz) VALUES ('wire', 'Stand-in wire', '{K}/rss', 0.8, 'Asia/Kolkata')\""], check=True)
         check("app token required", (await c.get(B + "/api/dashboard")).status_code == 401)
         d = (await c.get(B + "/api/dashboard", headers=H)).json()
-        check("asks for a Zerodha login", d["kite"]["login_needed"])
+        check(f"asks for a {NAME} login", d["kite"]["login_needed"] and d["kite"].get("broker") == NAME)
 
         url = (await c.get(B + "/api/kite/login", headers=H)).json()["url"]
         q = parse_qs(urlparse(url).query)
-        state = parse_qs(q["redirect_params"][0])["state"][0]
-        check("login url carries api key", q["api_key"] == ["fakekey"])
-        r = await c.get(B + "/api/kite/callback", params={"request_token": "rt1", "status": "success", "state": "1.2.3"})
-        check("forged login state refused", r.status_code == 400)
-        r = await c.get(B + "/api/kite/callback", params={"request_token": "rt1", "status": "success", "state": state})
+        if BROKER == "upstox":
+            check("login url carries api key and redirect", q["client_id"] == ["fakekey"] and q["redirect_uri"] == [B + "/api/upstox/callback"], url)
+            r = await c.get(B + "/api/upstox/callback", params={"code": "c1", "state": "1.2.3"})
+            check("forged login state refused", r.status_code == 400)
+            hop = await c.get(url)  # Upstox's login page sends the browser back to our callback with a code
+            r = await c.get(hop.headers["location"])
+        else:
+            state = parse_qs(q["redirect_params"][0])["state"][0]
+            check("login url carries api key", q["api_key"] == ["fakekey"])
+            r = await c.get(B + "/api/kite/callback", params={"request_token": "rt1", "status": "success", "state": "1.2.3"})
+            check("forged login state refused", r.status_code == 400)
+            r = await c.get(B + "/api/kite/callback", params={"request_token": "rt1", "status": "success", "state": state})
         check("login completes", r.status_code == 200 and "connected" in r.text, r.text[:80])
 
         async def started():
@@ -120,23 +130,23 @@ async def main():
 
         x = await until(opened, 60, what="fill and stop-loss")
         stop = next(o for o in x["orders"] if o["purpose"] == "STOP")
-        check("entry filled at Zerodha", x["filled_qty"] == t["qty"], f"{x['filled_qty']} @ {x['entry_price']}")
-        check("stop-loss resting at Zerodha for every unit", stop["qty"] == x["filled_qty"] and stop["order_type"] == "SL",
+        check(f"entry filled at {NAME}", x["filled_qty"] == t["qty"], f"{x['filled_qty']} @ {x['entry_price']}")
+        check(f"stop-loss resting at {NAME} for every unit", stop["qty"] == x["filled_qty"] and stop["order_type"] == "SL",
               f"SL {stop['qty']} trigger {stop['trigger_price']} limit {stop['price']}")
 
         up = x["index_target1"] + 0.25 * (x["index_target1"] - x["index_entry"])
         await c.post(K + "/control/move", json={"name": "NIFTY", "to": up, "seconds": 4})
         log(f"moved NIFTY to {up:.1f}")
 
-        async def t1():
+        async def t1():  # target 1 is done once the booking sale has filled (a broker without order pushes is polled)
             y = (await c.get(B + f"/api/trades/{t['id']}", headers=H)).json()
-            return y if y["t1_done"] else None
+            return y if y["t1_done"] and y["open_qty"] < x["filled_qty"] else None
 
         y = await until(t1, 60, what="target 1")
         st = (await c.get(K + "/control/state")).json()
         sl = [o for o in st["orders"] if o["tag"].startswith(f"id{t['id']}S")]
         check("half booked at target 1, stop moved to entry", y["open_qty"] == x["filled_qty"] // 2 and abs(y["stop_now"] - x["entry_price"]) < 0.11,
-              f"open {y['open_qty']}, stop now {y['stop_now']}, Zerodha SL qty {sl[-1]['quantity'] if sl else '?'} trigger {sl[-1]['trigger_price'] if sl else '?'}")
+              f"open {y['open_qty']}, stop now {y['stop_now']}, {NAME} SL qty {sl[-1]['quantity'] if sl else '?'} trigger {sl[-1]['trigger_price'] if sl else '?'}")
 
         down = x["index_entry"] - 0.5 * (x["index_entry"] - x["index_stop"])
         await c.post(K + "/control/move", json={"name": "NIFTY", "to": down, "seconds": 4})
@@ -147,12 +157,11 @@ async def main():
             return z if z["state"] == "CLOSED" else None
 
         z = await until(closed, 60, what="trade close")
-        check("closed by the breakeven stop at Zerodha", z["exit_reason"] == "BREAKEVEN", f"{z['exit_reason']} gross {z['gross_pnl']} charges {z['charges']} net {z['net_pnl']}")
+        check(f"closed by the breakeven stop at {NAME}", z["exit_reason"] == "BREAKEVEN", f"{z['exit_reason']} gross {z['gross_pnl']} charges {z['charges']} net {z['net_pnl']}")
         st = (await c.get(K + "/control/state")).json()
-        check("never short at Zerodha", not st["violations"], "; ".join(st["violations"]))
-        sym = f"{'NFO'}:{z['symbol']}"
-        check("Zerodha position flat", st["net"].get(sym, 0) == 0, str(st["net"]))
-        check("no orders refused by Zerodha", not st["rejections"], "; ".join(st["rejections"]))
+        check(f"never short at {NAME}", not st["violations"], "; ".join(st["violations"]))
+        check(f"{NAME} position flat", not any(st["net"].values()), str(st["net"]))
+        check(f"no orders refused by {NAME}", not st["rejections"], "; ".join(st["rejections"]))
         log("events:", " | ".join(f"{e['kind']}: {e['detail'][:60]}" for e in z["events"]))
 
         r = await c.post(B + "/api/kill", headers=H)

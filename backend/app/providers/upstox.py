@@ -1,6 +1,8 @@
-"""Upstox adapter: live feed, candles, option chain, contract master, global markets, FII/DII, holidays, news.
+"""Upstox adapter: live feed, candles, option chain, contract master, global markets, FII/DII, holidays, news, and the
+daily login.
 
-Works with the free, read-only Analytics Token (valid one year), so the stream runs without a daily login.
+Works with the day's login token, or with the free read-only Analytics Token (valid one year) so the stream runs
+without a daily login.
 """
 
 from __future__ import annotations
@@ -9,10 +11,10 @@ import gzip
 import logging
 import re
 import uuid
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import orjson
 import websockets
@@ -85,11 +87,49 @@ def _pos(v: float | None) -> float | None:
     return float(v) if v else None
 
 
+TokenSource = str | Callable[[], Awaitable[str | None]]
+
+
+class UpstoxAuth:
+    """The daily login: Upstox's login page sends the browser back to our callback with a code, which is exchanged for
+    the day's access token. The redirect URL must match one registered in the Upstox app exactly."""
+
+    def __init__(self, api_key: str, api_secret: str, *, base_url: str, login_url: str, redirect_url: str):
+        self.api_key, self.api_secret, self.login_base, self.redirect_url = api_key, api_secret, login_url, redirect_url
+        self.http = Http(base_url)
+
+    async def close(self) -> None:
+        await self.http.close()
+
+    def login_url(self, state: str) -> str:
+        q = {"response_type": "code", "client_id": self.api_key, "redirect_uri": self.redirect_url, "state": state}
+        return f"{self.login_base}?{urlencode(q)}"
+
+    async def exchange(self, code: str) -> tuple[str, str | None]:
+        """Access token and the account holder's name. The answer is not wrapped in status/data."""
+        r = await self.http.request(
+            "POST",
+            "/v2/login/authorization/token",
+            data={"code": code, "client_id": self.api_key, "client_secret": self.api_secret, "redirect_uri": self.redirect_url,
+                  "grant_type": "authorization_code"},
+            headers={"Accept": "application/json"},
+        )
+        try:
+            d = orjson.loads(r.content)
+        except orjson.JSONDecodeError as e:
+            raise ProviderError("Upstox sent an unreadable token response") from e
+        token = d.get("access_token") or (d.get("data") or {}).get("access_token")
+        if not token:
+            errs = d.get("errors") or [{}]
+            raise ProviderError(str(errs[0].get("message") or "Upstox did not return an access token"))
+        return str(token), d.get("user_name") or d.get("user_id")
+
+
 class UpstoxProvider:
     name = "upstox"
 
-    def __init__(self, token: str, *, base_url: str, ws_url: str, assets_url: str):
-        self._auth = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    def __init__(self, token: TokenSource, *, base_url: str, ws_url: str, assets_url: str):
+        self._token = token
         self.ws_url = ws_url
         self.assets_url = assets_url
         # Published limits: 50/s, 500/min, 2000 per 30 min. We stay under all three.
@@ -103,8 +143,14 @@ class UpstoxProvider:
         await self.http.close()
         await self.assets.close()
 
+    async def _headers(self) -> dict[str, str]:
+        token = self._token if isinstance(self._token, str) else await self._token()
+        if not token:
+            raise AuthRequired("Upstox login needed for today")
+        return {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+
     async def _get(self, path: str, params: Any = None) -> Any:
-        d = await self.http.get_json(path, params=params, headers=self._auth)
+        d = await self.http.get_json(path, params=params, headers=await self._headers())
         if not isinstance(d, dict) or d.get("status") != "success":
             raise ProviderError(f"upstox {path}: unexpected response")
         return d.get("data")
@@ -158,7 +204,7 @@ class UpstoxProvider:
             raise
         except ProviderError as e:
             log.warning("feed authorize failed (%s), connecting directly", e)
-        return self.ws_url, {"Authorization": self._auth["Authorization"]}
+        return self.ws_url, {"Authorization": (await self._headers())["Authorization"]}
 
     async def stream(self, sub: Subscription) -> AsyncIterator[list[Tick]]:
         keymap: dict[str, str] = {INDICES[i].upstox_key: idx_key(i) for i in sub.indices}

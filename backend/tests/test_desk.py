@@ -1,19 +1,35 @@
 """The trading desk, end to end against PostgreSQL, with paper and a live-like broker."""
 
-from datetime import date, timedelta
+import sys
+from datetime import date, datetime, time, timedelta
 
 import pytest
 
+import app.trading.desk as desk_mod
 from app.alerts.push import Alerts
 from app.bus import Bus
 from app.clock import MarketClock
-from app.domain import Phase, Tick, utcnow
+from app.domain import IST, Phase, Tick, utcnow
 from app.trading.broker import OrderUnknown, PaperBroker
 from app.trading.desk import Desk
 from app.trading.limits import TradingConfig
 
 pytestmark = pytest.mark.integration
 KEY = "OPT:NIFTY:2026-12-29:26000:CE"
+
+
+@pytest.fixture(autouse=True)
+def mid_morning(monkeypatch):
+    """The desk refuses entries close to the 15:05 square-off, so every test runs at 11:00 IST whatever the wall clock says."""
+    real = desk_mod.utcnow
+    start = real()
+    eleven = datetime.combine(start.astimezone(IST).date(), time(11, 0), IST)
+
+    def now():
+        return eleven + (real() - start)
+
+    monkeypatch.setattr(desk_mod, "utcnow", now)
+    monkeypatch.setattr(sys.modules[__name__], "utcnow", now)
 
 
 class AlwaysOpen(MarketClock):
@@ -40,13 +56,13 @@ class FakeLive(PaperBroker):
             raise OrderUnknown("read timeout")
         return oid
 
-    async def net_qty(self, exchange, symbol):
+    async def net_qty(self, exchange, symbol, instrument=""):
         net = 0
         for p in self.book.values():
             net += p.filled if p.o.side == "BUY" else -p.filled
         return net - self.outside
 
-    async def sold_elsewhere(self, exchange, symbol, own):
+    async def sold_elsewhere(self, exchange, symbol, own, instrument=""):
         return (self.outside, 104.0) if self.outside else None
 
 

@@ -1,4 +1,4 @@
-"""HTTP and WebSocket API for the Android app. Every route except the Zerodha callback needs the app token."""
+"""HTTP and WebSocket API for the Android app. Every route except the broker's login callbacks needs the app token."""
 
 from __future__ import annotations
 
@@ -259,7 +259,7 @@ async def put_settings(body: SettingsIn, e: Engine = Depends(engine)) -> Any:
             if not body.confirm_live:
                 raise HTTPException(428, "Confirm that real orders will be placed with real money")
             if not e.session.connected:
-                raise HTTPException(409, "Connect Zerodha first")
+                raise HTTPException(409, f"Log in to {e.broker_name} first")
         e.desk.cfg = cfg
         await put_setting(e.pool, "trading", cfg.as_dict())
         await audit(e.pool, "app", "settings.trading", cfg.as_dict())
@@ -372,41 +372,62 @@ async def healthz() -> dict[str, str]:
     return {"ok": "yes"}
 
 
-# ---------------------------------------------------------------- Zerodha login
+# ---------------------------------------------------------------- broker login (Zerodha or Upstox)
+# The app knows only /api/kite/*; those routes serve whichever broker BROKER names.
 
 
 @router.get("/api/kite/login", dependencies=auth, response_class=JSON)
-async def kite_login(e: Engine = Depends(engine)) -> Any:
-    return {"url": e.kite.login_url(e.session.new_state())}
+@router.get("/api/broker/login", dependencies=auth, response_class=JSON)
+async def broker_login(e: Engine = Depends(engine)) -> Any:
+    return {"url": e.login.login_url(e.session.new_state()), "broker": e.broker_name}
 
 
-PAGE = """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Zerodha</title>
+PAGE = """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>{broker}</title>
 <body style="font-family:system-ui;margin:3em 1.5em;max-width:30em"><h2>{title}</h2><p>{body}</p></body>"""
+
+
+def page(e: Engine, title: str, body: str, status: int = 200) -> HTMLResponse:
+    return HTMLResponse(PAGE.format(broker=e.broker_name, title=title, body=body), status)
+
+
+async def _finish_login(e: Engine, which: str, state: str | None, code: str | None, ok: bool) -> HTMLResponse:
+    if e.broker_provider != which:
+        return page(e, "Wrong login page", f"This server uses {e.broker_name}. Start the login again from the app.", 400)
+    if not ok or not code:
+        return page(e, "Login cancelled", "Go back to the app and try again.", 400)
+    if not state or not e.session.check_state(state):
+        return page(e, "Login link expired", "Start the login again from the app.", 400)
+    try:
+        got = await e.login.exchange(code)
+    except ProviderError as err:
+        return page(e, f"{e.broker_name} refused the login", str(err)[:200], 502)
+    token, user = got if isinstance(got, tuple) else (got, None)
+    await e.session.save(token, user)
+    await audit(e.pool, "app", f"{which}.login", {})
+    return page(e, f"{e.broker_name} connected", "You can close this page and go back to the app.")
 
 
 @router.get("/api/kite/callback", response_class=HTMLResponse)
 async def kite_callback(request_token: str | None = None, status: str | None = None, state: str | None = None,
                         e: Engine = Depends(engine)) -> HTMLResponse:
-    if status != "success" or not request_token:
-        return HTMLResponse(PAGE.format(title="Login cancelled", body="Go back to the app and try again."), 400)
-    if not state or not e.session.check_state(state):
-        return HTMLResponse(PAGE.format(title="Login link expired", body="Start the login again from the app."), 400)
-    try:
-        token = await e.kite.exchange(request_token)
-    except ProviderError as err:
-        return HTMLResponse(PAGE.format(title="Zerodha refused the login", body=str(err)[:200]), 502)
-    await e.session.save(token)
-    await audit(e.pool, "app", "kite.login", {})
-    return HTMLResponse(PAGE.format(title="Zerodha connected", body="You can close this page and go back to the app."))
+    return await _finish_login(e, "kite", state, request_token, status == "success")
+
+
+@router.get("/api/upstox/callback", response_class=HTMLResponse)
+async def upstox_callback(code: str | None = None, state: str | None = None, error: str | None = None,
+                          e: Engine = Depends(engine)) -> HTMLResponse:
+    return await _finish_login(e, "upstox", state, code, not error)
 
 
 @router.get("/api/kite/status", dependencies=auth, response_class=JSON)
-async def kite_status(e: Engine = Depends(engine)) -> Any:
+@router.get("/api/broker/status", dependencies=auth, response_class=JSON)
+async def broker_status(e: Engine = Depends(engine)) -> Any:
     return e.session.status()
 
 
 @router.post("/api/kite/logout", dependencies=auth, response_class=JSON)
-async def kite_logout(e: Engine = Depends(engine)) -> Any:
+@router.post("/api/broker/logout", dependencies=auth, response_class=JSON)
+async def broker_logout(e: Engine = Depends(engine)) -> Any:
     if any(t.mode == "LIVE" and t.state in ("ENTERING", "OPEN", "EXITING") for t in e.desk.trades.values()):
         raise HTTPException(409, "A live trade is open; close it before disconnecting")
     await e.session.clear()

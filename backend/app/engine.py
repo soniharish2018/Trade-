@@ -29,12 +29,12 @@ from .ingest import chains as chains_mod
 from .ingest import markets
 from .ingest.candles import BarBuilder, SeriesStore, load_history, reconcile
 from .ingest.stream import fan_out, flush_bars, run_stream
-from .kite_session import KiteSession
+from .kite_session import BrokerSession
 from .news.engine import NewsEngine
 from .providers.base import ProviderError
 from .providers.kite import KiteProvider
-from .providers.upstox import UpstoxProvider
-from .trading.broker import KiteBroker, tick_down
+from .providers.upstox import UpstoxAuth, UpstoxProvider
+from .trading.broker import Broker, KiteBroker, UpstoxBroker, tick_down
 from .trading.desk import Desk, Trade
 from .trading.limits import TradingConfig
 
@@ -44,13 +44,30 @@ log = logging.getLogger(__name__)
 class Engine:
     def __init__(self, s: Settings, pool: asyncpg.Pool, bus: Bus):
         self.s, self.pool, self.bus = s, pool, bus
-        self.session = KiteSession(pool, s.secret_key.get_secret_value())
-        self.kite = KiteProvider(s.kite_api_key, s.kite_api_secret.get_secret_value(), self.session.token, base_url=s.kite_base_url,
-                                 ws_url=s.kite_ws_url, login_url=s.kite_login_url)
-        providers: dict[str, Any] = {"kite": self.kite}
-        if s.upstox_access_token:
-            providers["upstox"] = UpstoxProvider(s.upstox_access_token.get_secret_value(), base_url=s.upstox_base_url, ws_url=s.upstox_ws_url,
-                                                 assets_url=s.upstox_assets_url)
+        # One broker logs in, streams prices and takes the orders. Its provider is the one whose instruments trade.
+        self.broker_name = s.broker_name
+        self.broker_provider = "upstox" if s.broker == "upstox" else "kite"
+        self.session = BrokerSession(pool, s.secret_key.get_secret_value(), self.broker_provider)
+        analytics = s.upstox_access_token.get_secret_value() if s.upstox_access_token else None
+        providers: dict[str, Any] = {}
+        self.kite: KiteProvider | None = None
+        self.live: Broker
+        if s.broker == "zerodha":
+            self.kite = KiteProvider(s.kite_api_key, s.kite_api_secret.get_secret_value(), self.session.token, base_url=s.kite_base_url,
+                                     ws_url=s.kite_ws_url, login_url=s.kite_login_url)
+            providers["kite"] = self.kite
+            if analytics:
+                providers["upstox"] = UpstoxProvider(analytics, base_url=s.upstox_base_url, ws_url=s.upstox_ws_url, assets_url=s.upstox_assets_url)
+            self.login: Any = self.kite
+            self.live = KiteBroker(s.kite_api_key, self.session.token, s.kite_base_url, ipv4_only=s.orders_ipv4)
+        else:
+            async def upstox_token() -> str | None:
+                return await self.session.token() or analytics  # the day's login, else the read-only token for prices
+
+            providers["upstox"] = UpstoxProvider(upstox_token, base_url=s.upstox_base_url, ws_url=s.upstox_ws_url, assets_url=s.upstox_assets_url)
+            self.login = UpstoxAuth(s.upstox_api_key, s.upstox_api_secret.get_secret_value(), base_url=s.upstox_base_url,
+                                    login_url=s.upstox_login_url, redirect_url=s.upstox_callback)
+            self.live = UpstoxBroker(self.session.token, s.upstox_base_url, s.upstox_hft_url, s.upstox_algo_name, ipv4_only=s.orders_ipv4)
         self.hub = Hub(s, pool, bus, providers)
         self.store = SeriesStore()
         self.builder = BarBuilder(self.hub.clock)
@@ -59,14 +76,15 @@ class Engine:
         self._spent: tuple[float, float] = (0.0, 0.0)
         self.hf = HuggingFace(s.hf_token.get_secret_value(), s.hf_base_url, budget_usd=s.hf_daily_budget_usd,
                               spent_today=self.spent_today, record=self._record_call, bill_to=s.hf_bill_to)
-        self.live = KiteBroker(s.kite_api_key, self.session.token, s.kite_base_url, ipv4_only=s.kite_orders_ipv4)
         quote = self.hub.ticks.get
         self.desk = Desk(pool, bus, self.hub.clock, self.alerts, quote, self._spot, self.live, self._close5)
+        self.desk.broker_name = self.broker_name
         self.shadows = ShadowBook(pool, quote, self._spot, self._close5)
         self.models: dict[str, Any] = {"scout": s.scout_model, "decider": s.decider_model, "manage": s.manage_model, "news": s.news_model, "shadows": []}
         self.news = NewsEngine(pool, bus, self.alerts, self.hf, lambda: self.models["news"], self._bars1, self._daily_atr, self.hub.news, s.news_poll_s)
         self.hub.tick_waiters += [self.desk.on_tick, self.shadows.on_tick]
-        self.kite.on_order = self.desk.on_order_update
+        if self.kite is not None:
+            self.kite.on_order = self.desk.on_order_update
         self.snaps: dict[IndexCode, Snapshot] = {}
         self.last_call: dict[IndexCode, dict[str, Any]] = {}
         self.tasks: dict[str, asyncio.Task[None]] = {}
@@ -133,6 +151,8 @@ class Engine:
         await asyncio.gather(*self.tasks.values(), return_exceptions=True)
         await self.hf.close()
         await self.live.close()
+        if isinstance(self.login, UpstoxAuth):
+            await self.login.close()
         for p in self.hub.providers.values():
             await p.close()
 
@@ -154,12 +174,15 @@ class Engine:
             self.alerts.enabled.update({k: bool(v) for k, v in a.items() if k in self.alerts.enabled})
 
     async def bootstrap(self) -> None:
-        """Market data needs a contract master, which needs a Zerodha login (or the optional Upstox token)."""
+        """Market data needs a contract master. Zerodha's needs the day's login; Upstox publishes its own openly."""
         while not self.data_started:
             try:
+                if self.broker_provider == "upstox" and not (self.session.connected or self.s.upstox_access_token):
+                    # Upstox publishes its contract list openly, but history and prices need the day's login.
+                    raise ProviderError("prices and history need today's login")
                 await markets.load_contracts(self.hub)
             except ProviderError as e:
-                await self.bus.health("market_data", False, f"Waiting for a Zerodha login: {e}")
+                await self.bus.health("market_data", False, f"Waiting for a {self.broker_name} login: {e}")
                 self.session_changed.clear()
                 try:
                     await asyncio.wait_for(self.session_changed.wait(), timeout=60)
@@ -184,16 +207,17 @@ class Engine:
             await self.bus.health("market_data", True, f"Contracts and history loaded from {self.hub.contracts[0].provider if self.hub.contracts else '?'}")
 
     async def session_watch(self) -> None:
-        """After a Zerodha login, move the contract master and the live feed onto Kite (orders need Kite's symbols)."""
+        """After the day's login, move the contract master and the live feed onto the broker (orders need its instruments)."""
+        bp = self.broker_provider
         while True:
             self.session_changed.clear()
             await self.session_changed.wait()
-            if self.session.connected and (not self.hub.contracts or self.hub.contracts[0].provider != "kite"):
+            if self.session.connected and (not self.hub.contracts or self.hub.contracts[0].provider != bp):
                 try:
                     await markets.load_contracts(self.hub)
                 except ProviderError as e:
                     log.warning("contracts after login: %s", e)
-            if self.session.connected and self.hub.feed_name != "kite":
+            if self.session.connected and self.hub.feed_name != bp:
                 self.task("feed", lambda: run_stream(self.hub, self.store, self.builder))
 
     # ---------- analysis ----------
@@ -352,8 +376,8 @@ class Engine:
         k = next((x for x in self.hub.option_contracts(pk.index, c.expiry) if x.strike == c.strike and x.kind == c.side), None)
         if k is None:
             return "Contract not found in the instrument list"
-        if self.desk.cfg.live and k.provider != "kite":
-            return "Live orders need the Zerodha instrument list; log in to Zerodha"
+        if self.desk.cfg.live and k.provider != self.broker_provider:
+            return f"Live orders need the {self.broker_name} instrument list; log in to {self.broker_name}"
         exchange, symbol = k.symbol.split(":", 1) if ":" in k.symbol else (INDICES[pk.index].kite_fno_exchange, k.symbol)
         pl = dv.plan
         return await self.desk.propose(
@@ -422,7 +446,8 @@ class Engine:
         while True:
             now = utcnow().astimezone(IST)
             if self.hub.clock.is_trading_day(now.date()) and time(8, 45) <= now.time() <= time(15, 0) and not self.session.connected:
-                await self.alerts.send("LOGIN", "Log in to Zerodha", "Today's Zerodha login is needed for live prices and orders. Open the app and tap Connect.",
+                name = self.broker_name
+                await self.alerts.send("LOGIN", f"Log in to {name}", f"Today's {name} login is needed for live orders. Open the app and tap Connect.",
                                        dedupe=f"login:{now.date()}", within=timedelta(hours=20))
             await asyncio.sleep(120)
 

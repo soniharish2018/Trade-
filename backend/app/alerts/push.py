@@ -28,7 +28,7 @@ KINDS = {
     "TRADE": "Entries, fills and stop-loss orders",
     "EXIT": "Targets, stops and exits",
     "RISK": "Loss limits and order problems",
-    "LOGIN": "Zerodha login reminders",
+    "LOGIN": "Broker login reminders",
     "NEWS": "Major market news",
     "LEVEL": "Index near a major level, breakouts and breakdowns",
     "SYSTEM": "Data feed, model and server problems",
